@@ -13,7 +13,7 @@
   'use strict';
 
   // ===== 設定區 =====
-  const KEYWORDS = ['關鍵字1', '關鍵字2']; // 標題含其中任一個才會記錄（不分大小寫）
+  const KEYWORDS = ['Peppa']; // 標題含其中任一個才會記錄（不分大小寫）
   const SAVE_INTERVAL_MS = 5000;           // 每幾毫秒記錄一次
   const REWIND_SEC = 3;                    // 還原時多倒退幾秒
   const STORE_KEY = 'ytResumeLast';
