@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube 關鍵字影片續播
 // @namespace    local.yt.resume
-// @version      1.0
-// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置
+// @version      1.1
+// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置；記錄中會在分頁標題加上標示
 // @match        https://www.youtube.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -14,8 +14,10 @@
 
   // ===== 設定區 =====
   const KEYWORDS = ['Peppa']; // 標題含其中任一個才會記錄（不分大小寫）
-  const SAVE_INTERVAL_MS = 5000;           // 每幾毫秒記錄一次
+  const SAVE_INTERVAL_MS = 5000;           // 每隔多久寫入一次紀錄
+  const TICK_MS = 1000;                    // 檢查頻率（同時決定標示更新速度）
   const REWIND_SEC = 3;                    // 還原時多倒退幾秒
+  const MARK = '🔴 ';                // 分頁標題前綴
   const STORE_KEY = 'ytResumeLast';
   // ==================
 
@@ -53,30 +55,57 @@
     }, 500);
   }
 
+  // --- 分頁標題標示 ---
+  const setMark = (on) => {
+    if (!document.head) return;
+    const has = document.title.startsWith(MARK);
+    if (on && !has) document.title = MARK + document.title;
+    else if (!on && has) document.title = document.title.slice(MARK.length);
+  };
+
   // --- 記錄 ---
   const hasKeyword = (title) => {
     const s = title.toLowerCase();
     return KEYWORDS.some((k) => s.includes(k.toLowerCase()));
   };
 
-  setInterval(() => {
-    if (location.pathname !== '/watch') return;
+  let lastSave = 0;
+
+  // 回傳 true 代表「這個分頁目前屬於記錄中」
+  const tick = () => {
+    if (location.pathname !== '/watch') return false;
 
     const id = new URLSearchParams(location.search).get('v');
     const video = document.querySelector('video');
-    if (!id || !video || video.ended) return;
+    if (!id || !video || video.ended) return false;
 
     // 背景分頁且已暫停的不記錄，避免多分頁互相覆蓋
-    if (video.paused && document.hidden) return;
+    if (video.paused && document.hidden) return false;
 
     // 確認頁面內容已切換到這支影片（避免 SPA 切換時標題還是舊的）
     const flexy = document.querySelector('ytd-watch-flexy');
-    if (flexy && flexy.getAttribute('video-id') !== id) return;
+    if (flexy && flexy.getAttribute('video-id') !== id) return false;
 
     const h1 = document.querySelector('ytd-watch-metadata h1');
-    const title = (h1 && h1.textContent.trim()) || document.title;
-    if (!title || !hasKeyword(title)) return;
+    const title =
+      (h1 && h1.textContent.trim()) || document.title.replace(MARK, '');
+    if (!title || !hasKeyword(title)) return false;
 
-    GM_setValue(STORE_KEY, { id, t: video.currentTime, ts: Date.now() });
-  }, SAVE_INTERVAL_MS);
+    const now = Date.now();
+    if (now - lastSave >= SAVE_INTERVAL_MS) {
+      GM_setValue(STORE_KEY, { id, t: video.currentTime, ts: now });
+      lastSave = now;
+    }
+    return true;
+  };
+
+  setInterval(() => {
+    let recording = false;
+    try {
+      recording = tick();
+    } catch (e) {
+      recording = false;
+    }
+    setMark(recording);
+  }, TICK_MS);
 })();
