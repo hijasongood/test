@@ -27,6 +27,7 @@ shutdown /a >nul 2>&1
 shutdown /s /t %shutWait% /c "Scheduled shutdown at 12:21"
 
 rem 開啟 YouTube（腳本看到 autoresume=1 才會跳轉）
+rem 多個 Chrome 設定檔：如果 Violentmonkey 裝在非預設的設定檔，把 bat 裡那行改成 start "" chrome --profile-directory="Profile 1" "https://www.youtube.com/?autoresume=1"，名稱可在 chrome://version 的「個人資料路徑」看到。
 start "" chrome "https://www.youtube.com/?autoresume=1"
 
 rem 等到 12:20，優雅關閉 Chrome
