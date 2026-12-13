@@ -1,0 +1,82 @@
+// ==UserScript==
+// @name         YouTube 關鍵字影片續播
+// @namespace    local.yt.resume
+// @version      1.0
+// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置
+// @match        https://www.youtube.com/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @run-at       document-start
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // ===== 設定區 =====
+  const KEYWORDS = ['關鍵字1', '關鍵字2']; // 標題含其中任一個才會記錄（不分大小寫）
+  const SAVE_INTERVAL_MS = 5000;           // 每幾毫秒記錄一次
+  const REWIND_SEC = 3;                    // 還原時多倒退幾秒
+  const STORE_KEY = 'ytResumeLast';
+  // ==================
+
+  const params = new URLSearchParams(location.search);
+
+  // --- 還原：只有帶 autoresume=1 的首頁才會觸發 ---
+  if (location.pathname === '/' && params.get('autoresume') === '1') {
+    const last = GM_getValue(STORE_KEY, null);
+    if (last && last.id) {
+      const t = Math.max(0, Math.floor(last.t) - REWIND_SEC);
+      sessionStorage.setItem('ytResumeJump', '1');
+      location.replace(
+        'https://www.youtube.com/watch?v=' + encodeURIComponent(last.id) + '&t=' + t + 's'
+      );
+    }
+    return;
+  }
+
+  // --- 跳轉後嘗試自動播放（避免被瀏覽器擋住）---
+  if (sessionStorage.getItem('ytResumeJump')) {
+    let tries = 0;
+    const timer = setInterval(() => {
+      const v = document.querySelector('video');
+      tries++;
+      if (v && !v.paused) {
+        sessionStorage.removeItem('ytResumeJump');
+        clearInterval(timer);
+      } else if (v) {
+        v.play().catch(() => {});
+      }
+      if (tries >= 30) {
+        sessionStorage.removeItem('ytResumeJump');
+        clearInterval(timer);
+      }
+    }, 500);
+  }
+
+  // --- 記錄 ---
+  const hasKeyword = (title) => {
+    const s = title.toLowerCase();
+    return KEYWORDS.some((k) => s.includes(k.toLowerCase()));
+  };
+
+  setInterval(() => {
+    if (location.pathname !== '/watch') return;
+
+    const id = new URLSearchParams(location.search).get('v');
+    const video = document.querySelector('video');
+    if (!id || !video || video.ended) return;
+
+    // 背景分頁且已暫停的不記錄，避免多分頁互相覆蓋
+    if (video.paused && document.hidden) return;
+
+    // 確認頁面內容已切換到這支影片（避免 SPA 切換時標題還是舊的）
+    const flexy = document.querySelector('ytd-watch-flexy');
+    if (flexy && flexy.getAttribute('video-id') !== id) return;
+
+    const h1 = document.querySelector('ytd-watch-metadata h1');
+    const title = (h1 && h1.textContent.trim()) || document.title;
+    if (!title || !hasKeyword(title)) return;
+
+    GM_setValue(STORE_KEY, { id, t: video.currentTime, ts: Date.now() });
+  }, SAVE_INTERVAL_MS);
+})();
