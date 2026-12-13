@@ -14,7 +14,7 @@
 
   // ===== 設定區 =====
   const KEYWORDS = ['Peppa']; // 標題含其中任一個才會記錄（不分大小寫）
-  const SAVE_INTERVAL_MS = 5000;           // 每隔多久寫入一次紀錄
+  const SAVE_INTERVAL_MS = 3000;           // 每隔多久寫入一次紀錄
   const TICK_MS = 1000;                    // 檢查頻率（同時決定標示更新速度）
   const REWIND_SEC = 3;                    // 還原時多倒退幾秒
   const MARK = '🔴 ';                // 分頁標題前綴
