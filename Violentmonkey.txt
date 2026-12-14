@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube 關鍵字影片續播
 // @namespace    local.yt.resume
-// @version      1.1
-// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置；記錄中會在分頁標題加上標示
+// @version      1.2
+// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置並嘗試全螢幕；記錄中會在分頁標題加上標示
 // @match        https://www.youtube.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -18,10 +18,63 @@
   const TICK_MS = 1000;                    // 檢查頻率（同時決定標示更新速度）
   const REWIND_SEC = 3;                    // 還原時多倒退幾秒
   const MARK = '🔴 ';                // 分頁標題前綴
+  const AUTO_FULLSCREEN = true;            // 續播後是否嘗試全螢幕
+  const CLICK_FALLBACK = true;             // 被瀏覽器擋住時，改為「點一下/按鍵後進入全螢幕」
+                                           // 若使用 bat 的 SendKeys 方案，請改成 false
   const STORE_KEY = 'ytResumeLast';
   // ==================
 
   const params = new URLSearchParams(location.search);
+
+  // --- 全螢幕 ---
+  const isFull = () => !!document.fullscreenElement;
+
+  const enterFullscreen = () => {
+    if (isFull()) return;
+    const btn = document.querySelector('.ytp-fullscreen-button');
+    if (btn) {
+      btn.click();
+    } else {
+      const p = document.querySelector('#movie_player');
+      if (p && p.requestFullscreen) p.requestFullscreen().catch(() => {});
+    }
+  };
+
+  const showToast = (text, top = 16) => {
+    const el = document.createElement('div');
+    el.textContent = text;
+    el.style.cssText =
+      'position:fixed;top:' + top + 'px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+      'background:rgba(0,0,0,.85);color:#fff;padding:10px 18px;border-radius:8px;' +
+      'font:14px/1.4 sans-serif;pointer-events:none;';
+    document.documentElement.appendChild(el);
+    return el;
+  };
+
+  const autoFullscreen = () => {
+    if (!AUTO_FULLSCREEN) return;
+
+    enterFullscreen(); // 沒有使用者操作時多半會被擋，但先試試無妨
+
+    setTimeout(() => {
+      if (isFull() || !CLICK_FALLBACK) return;
+
+      const toast = showToast('點一下或按任意鍵（建議 Shift）進入全螢幕');
+      const cleanup = () => {
+        window.removeEventListener('pointerdown', onGesture, true);
+        window.removeEventListener('keydown', onGesture, true);
+        toast.remove();
+      };
+      const onGesture = (e) => {
+        if (!e.isTrusted) return;
+        cleanup();
+        enterFullscreen();
+      };
+      window.addEventListener('pointerdown', onGesture, true);
+      window.addEventListener('keydown', onGesture, true);
+      setTimeout(cleanup, 15000); // 15 秒沒操作就放棄
+    }, 800);
+  };
 
   // --- 還原：只有帶 autoresume=1 的首頁才會觸發 ---
   if (location.pathname === '/' && params.get('autoresume') === '1') {
@@ -29,6 +82,7 @@
     if (last && last.id) {
       const t = Math.max(0, Math.floor(last.t) - REWIND_SEC);
       sessionStorage.setItem('ytResumeJump', '1');
+      if (params.get('shut')) sessionStorage.setItem('ytShutNote', params.get('shut'));
       location.replace(
         'https://www.youtube.com/watch?v=' + encodeURIComponent(last.id) + '&t=' + t + 's'
       );
@@ -36,22 +90,35 @@
     return;
   }
 
-  // --- 跳轉後嘗試自動播放（避免被瀏覽器擋住）---
+  // --- 顯示關機排程提示 ---
+  const shutNote = sessionStorage.getItem('ytShutNote');
+  if (shutNote) {
+    sessionStorage.removeItem('ytShutNote');
+    window.addEventListener('load', () => {
+      const el = showToast('已排定 ' + shutNote + ' 關機（12:20 先關閉 Chrome）', 70);
+      setTimeout(() => el.remove(), 8000);
+    });
+  }
+
+  // --- 跳轉後嘗試自動播放，並在開始播放後處理全螢幕 ---
   if (sessionStorage.getItem('ytResumeJump')) {
     let tries = 0;
     const timer = setInterval(() => {
       const v = document.querySelector('video');
       tries++;
-      if (v && !v.paused) {
+
+      const finish = () => {
         sessionStorage.removeItem('ytResumeJump');
         clearInterval(timer);
+        autoFullscreen();
+      };
+
+      if (v && !v.paused) {
+        finish();
       } else if (v) {
         v.play().catch(() => {});
       }
-      if (tries >= 30) {
-        sessionStorage.removeItem('ytResumeJump');
-        clearInterval(timer);
-      }
+      if (tries >= 30) finish();
     }, 500);
   }
 
