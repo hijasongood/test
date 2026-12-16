@@ -17,7 +17,7 @@
   const SAVE_INTERVAL_MS = 3000;           // 每隔多久寫入一次紀錄
   const TICK_MS = 1000;                    // 檢查頻率（同時決定標示更新速度）
   const REWIND_SEC = 3;                    // 還原時多倒退幾秒
-  const MARK = '🔴 ';                // 分頁標題前綴
+  const MARK = '🟢 ';                // 分頁標題前綴
   const AUTO_FULLSCREEN = true;            // 續播後是否嘗試全螢幕
   const CLICK_FALLBACK = true;             // 被瀏覽器擋住時，改為「點一下/按鍵後進入全螢幕」
                                            // 若使用 bat 的 SendKeys 方案，請改成 false
