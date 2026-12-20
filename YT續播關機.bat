@@ -32,7 +32,7 @@ echo      Run the cancel bat to cancel.
 start "" chrome "https://www.youtube.com/?autoresume=1&shut=12:21"
 rem 如果你有加「自動全螢幕」的 powershell 那一行，請貼在這裡（chrome 那行的下面）
 rem 選用：全自動全螢幕（以系統層級送出 f 鍵，瀏覽器視為真實按鍵）
-timeout /t 5 >nul
+timeout /t 150 >nul
 powershell -Command "$wshell = New-Object -ComObject wscript.shell; $wshell.SendKeys('f')"
 
 start "YTAutoShutdown" /min cmd /c ""%~f0" min %waitSec%"
