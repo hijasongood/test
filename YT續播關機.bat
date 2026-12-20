@@ -49,16 +49,13 @@ timeout /t 5 /nobreak >nul
 goto :wait
 
 :fire
-rem 1. 切到 YouTube 視窗，送出 k 暫停影片
-powershell -nop -c "$s=New-Object -ComObject WScript.Shell; if($s.AppActivate('YouTube')){ Start-Sleep -Milliseconds 800; $s.SendKeys('k') }"
-
-rem 2. 等 5 秒
+rem 1. 影片由 Violentmonkey 腳本在 12:20 自行暫停；這裡等 5 秒讓暫停生效
 timeout /t 5 /nobreak >nul
 if exist "%temp%\yt_cancel.flag" exit
 
-rem 3. 關閉 Chrome
+rem 2. 關閉 Chrome
 taskkill /im chrome.exe >nul 2>&1
 
-rem 4. 5 秒後關機
+rem 3. 5 秒後關機
 shutdown /s /t 5 /c "Scheduled shutdown"
 exit
