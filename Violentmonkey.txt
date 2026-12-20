@@ -19,7 +19,7 @@
   const REWIND_SEC = 3;                    // 還原時多倒退幾秒
   const MARK = '🟢 ';                // 分頁標題前綴
   const AUTO_FULLSCREEN = true;            // 續播後是否嘗試全螢幕
-  const CLICK_FALLBACK = true;             // 被瀏覽器擋住時，改為「點一下/按鍵後進入全螢幕」
+  const CLICK_FALLBACK = false;             // 被瀏覽器擋住時，改為「點一下/按鍵後進入全螢幕」
                                            // 若使用 bat 的 SendKeys 方案，請改成 false
   const STORE_KEY = 'ytResumeLast';
   // ==================
