@@ -95,7 +95,7 @@
   if (shutNote) {
     sessionStorage.removeItem('ytShutNote');
     window.addEventListener('load', () => {
-      const el = showToast('已排定 ' + shutNote + ' 關機（12:20 先關閉 Chrome）', 70);
+      const el = showToast(shutNote + ' 將先暫停影片、關閉 Chrome，再自動關機', 70);
       setTimeout(() => el.remove(), 8000);
     });
   }
