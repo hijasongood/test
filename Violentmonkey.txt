@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         YouTube 關鍵字影片續播
 // @namespace    local.yt.resume
-// @version      1.2
-// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置並嘗試全螢幕；記錄中會在分頁標題加上標示
+// @version      1.3
+// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置；指定時間自動暫停影片
 // @match        https://www.youtube.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @run-at       document-start
 // ==/UserScript==
 
@@ -13,18 +14,39 @@
   'use strict';
 
   // ===== 設定區 =====
-  const KEYWORDS = ['Peppa']; // 標題含其中任一個才會記錄（不分大小寫）
-  const SAVE_INTERVAL_MS = 3000;           // 每隔多久寫入一次紀錄
-  const TICK_MS = 1000;                    // 檢查頻率（同時決定標示更新速度）
-  const REWIND_SEC = 3;                    // 還原時多倒退幾秒
-  const MARK = '🟢 ';                // 分頁標題前綴
-  const AUTO_FULLSCREEN = true;            // 續播後是否嘗試全螢幕
-  const CLICK_FALLBACK = false;             // 被瀏覽器擋住時，改為「點一下/按鍵後進入全螢幕」
-                                           // 若使用 bat 的 SendKeys 方案，請改成 false
+  const KEYWORDS = ['Peppa'];     // 標題含其中任一個才會記錄（不分大小寫）
+  const SAVE_INTERVAL_MS = 3000;  // 每隔多久寫入一次紀錄
+  const TICK_MS = 1000;           // 檢查頻率（同時決定標示更新速度）
+  const REWIND_SEC = 3;           // 還原時多倒退幾秒
+  const MARK = '🟢 ';             // 分頁標題前綴
+  const AUTO_FULLSCREEN = true;   // 續播後是否嘗試全螢幕
+  const CLICK_FALLBACK = false;   // 使用 bat 的 SendKeys 全螢幕方案時請保持 false
+  const PAUSE_WINDOW_MS = 60000;  // 超過設定時間多久之後就放棄暫停（避免之後誤觸發）
   const STORE_KEY = 'ytResumeLast';
+  const ARM_KEY = 'ytPauseArm';
   // ==================
 
   const params = new URLSearchParams(location.search);
+  const todayStr = () => new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD（本地日期）
+
+  // --- 提示框 ---
+  const showToast = (text, top = 16) => {
+    const el = document.createElement('div');
+    el.textContent = text;
+    el.style.cssText =
+      'position:fixed;top:' + top + 'px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+      'background:rgba(0,0,0,.85);color:#fff;padding:10px 18px;border-radius:8px;' +
+      'font:14px/1.4 sans-serif;pointer-events:none;';
+    document.documentElement.appendChild(el);
+    return el;
+  };
+
+  // --- 選單：取消今天的自動暫停（取消關機後可用）---
+  GM_registerMenuCommand('取消今天的自動暫停', () => {
+    GM_setValue(ARM_KEY, null);
+    const el = showToast('已取消自動暫停');
+    setTimeout(() => el.remove(), 3000);
+  });
 
   // --- 全螢幕 ---
   const isFull = () => !!document.fullscreenElement;
@@ -38,17 +60,6 @@
       const p = document.querySelector('#movie_player');
       if (p && p.requestFullscreen) p.requestFullscreen().catch(() => {});
     }
-  };
-
-  const showToast = (text, top = 16) => {
-    const el = document.createElement('div');
-    el.textContent = text;
-    el.style.cssText =
-      'position:fixed;top:' + top + 'px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
-      'background:rgba(0,0,0,.85);color:#fff;padding:10px 18px;border-radius:8px;' +
-      'font:14px/1.4 sans-serif;pointer-events:none;';
-    document.documentElement.appendChild(el);
-    return el;
   };
 
   const autoFullscreen = () => {
@@ -78,11 +89,17 @@
 
   // --- 還原：只有帶 autoresume=1 的首頁才會觸發 ---
   if (location.pathname === '/' && params.get('autoresume') === '1') {
+    // 設定今天的自動暫停時間（bat 以 &shut=12:20 傳入）
+    const shut = params.get('shut');
+    if (shut && /^\d{1,2}:\d{2}$/.test(shut)) {
+      GM_setValue(ARM_KEY, { day: todayStr(), time: shut });
+    }
+
     const last = GM_getValue(STORE_KEY, null);
     if (last && last.id) {
       const t = Math.max(0, Math.floor(last.t) - REWIND_SEC);
       sessionStorage.setItem('ytResumeJump', '1');
-      if (params.get('shut')) sessionStorage.setItem('ytShutNote', params.get('shut'));
+      if (shut) sessionStorage.setItem('ytShutNote', shut);
       location.replace(
         'https://www.youtube.com/watch?v=' + encodeURIComponent(last.id) + '&t=' + t + 's'
       );
@@ -90,12 +107,12 @@
     return;
   }
 
-  // --- 顯示關機排程提示 ---
+  // --- 顯示排程提示 ---
   const shutNote = sessionStorage.getItem('ytShutNote');
   if (shutNote) {
     sessionStorage.removeItem('ytShutNote');
     window.addEventListener('load', () => {
-      const el = showToast(shutNote + ' 將先暫停影片、關閉 Chrome，再自動關機', 70);
+      const el = showToast(shutNote + ' 將自動暫停影片、關閉 Chrome 並關機', 70);
       setTimeout(() => el.remove(), 8000);
     });
   }
@@ -121,6 +138,38 @@
       if (tries >= 30) finish();
     }, 500);
   }
+
+  // --- 到時間自動暫停 ---
+  let pausedFor = null; // 每個分頁只在同一次設定下暫停一次
+
+  const pauseTick = () => {
+    const arm = GM_getValue(ARM_KEY, null);
+    if (!arm || !arm.time) return;
+
+    if (arm.day !== todayStr()) {
+      GM_setValue(ARM_KEY, null); // 隔天的殘留設定，丟掉
+      return;
+    }
+
+    const [h, m] = arm.time.split(':').map(Number);
+    const target = new Date();
+    target.setHours(h, m, 0, 0);
+    const diff = Date.now() - target.getTime();
+
+    if (diff < 0) return;                       // 還沒到時間
+    if (diff > PAUSE_WINDOW_MS) {               // 錯過太久，放棄
+      GM_setValue(ARM_KEY, null);
+      return;
+    }
+
+    const id = arm.day + ' ' + arm.time;
+    if (pausedFor === id) return;
+    pausedFor = id;
+
+    document.querySelectorAll('video').forEach((v) => {
+      if (!v.paused) v.pause();
+    });
+  };
 
   // --- 分頁標題標示 ---
   const setMark = (on) => {
@@ -167,6 +216,10 @@
   };
 
   setInterval(() => {
+    try {
+      pauseTick();
+    } catch (e) {}
+
     let recording = false;
     try {
       recording = tick();
