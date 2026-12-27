@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube 關鍵字影片續播
 // @namespace    local.yt.resume
-// @version      1.3
-// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置；指定時間自動暫停影片
+// @version      1.4
+// @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置並開啟字幕；指定時間自動暫停含關鍵字的影片
 // @match        https://www.youtube.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -14,20 +14,47 @@
   'use strict';
 
   // ===== 設定區 =====
-  const KEYWORDS = ['Peppa'];     // 標題含其中任一個才會記錄（不分大小寫）
+  const KEYWORDS = ['Peppa'];     // 標題含其中任一個才會記錄／暫停／開字幕（不分大小寫）
   const SAVE_INTERVAL_MS = 3000;  // 每隔多久寫入一次紀錄
   const TICK_MS = 1000;           // 檢查頻率（同時決定標示更新速度）
   const REWIND_SEC = 3;           // 還原時多倒退幾秒
   const MARK = '🟢 ';             // 分頁標題前綴
   const AUTO_FULLSCREEN = true;   // 續播後是否嘗試全螢幕
   const CLICK_FALLBACK = false;   // 使用 bat 的 SendKeys 全螢幕方案時請保持 false
+  const AUTO_CAPTIONS = true;     // 續播時是否自動開啟字幕
+  const CAPTION_MAX_TRIES = 120;  // 找字幕軌的最大嘗試次數（每次 0.5 秒，共 60 秒，涵蓋片頭廣告）
   const PAUSE_WINDOW_MS = 60000;  // 超過設定時間多久之後就放棄暫停（避免之後誤觸發）
   const STORE_KEY = 'ytResumeLast';
   const ARM_KEY = 'ytPauseArm';
+  const DEBUG = true;             // 在 F12 主控台輸出字幕除錯訊息，確認正常後可改成 false
   // ==================
 
   const params = new URLSearchParams(location.search);
   const todayStr = () => new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD（本地日期）
+
+  const hasKeyword = (title) => {
+    const s = title.toLowerCase();
+    return KEYWORDS.some((k) => s.includes(k.toLowerCase()));
+  };
+
+  // --- 取得目前觀看頁資訊（含是否符合關鍵字）---
+  const getWatchInfo = () => {
+    if (location.pathname !== '/watch') return null;
+
+    const id = new URLSearchParams(location.search).get('v');
+    const video = document.querySelector('video');
+    if (!id || !video) return null;
+
+    // 確認頁面內容已切換到這支影片（避免 SPA 切換時標題還是舊的）
+    const flexy = document.querySelector('ytd-watch-flexy');
+    if (flexy && flexy.getAttribute('video-id') !== id) return null;
+
+    const h1 = document.querySelector('ytd-watch-metadata h1');
+    const title = (h1 && h1.textContent.trim()) || document.title.replace(MARK, '');
+    if (!title) return null;
+
+    return { id, video, title, matched: hasKeyword(title) };
+  };
 
   // --- 提示框 ---
   const showToast = (text, top = 16) => {
@@ -87,6 +114,102 @@
     }, 800);
   };
 
+  // --- 字幕：英文人工 > 英文自動產生 > 其他語言自動產生 ---
+  const log = (...a) => {
+    if (DEBUG) console.log('[YT續播]', ...a);
+  };
+
+  const isAsr = (t) => t.kind === 'asr' || String(t.vss_id || '').startsWith('a.');
+  const isEn = (t) => String(t.languageCode || '').toLowerCase().startsWith('en');
+
+  const pickCaptionTrack = (tracks) =>
+    tracks.find((t) => isEn(t) && isAsr(t)) ||    // 1. 英文自動產生
+    tracks.find((t) => isEn(t) && !isAsr(t)) ||   // 2. 英文人工
+    tracks.find((t) => isAsr(t)) ||               // 3. 其他語言自動產生
+    null;
+
+  // 字幕按鈕是否處於開啟狀態
+  const captionsOn = () => {
+    const btn = document.querySelector('.ytp-subtitles-button');
+    return !!btn && btn.getAttribute('aria-pressed') === 'true';
+  };
+
+  const enableCaptions = () => {
+    if (!AUTO_CAPTIONS) return;
+
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries++;
+      if (tries > CAPTION_MAX_TRIES) {
+        log('放棄：逾時仍找不到字幕軌');
+        clearInterval(timer);
+        return;
+      }
+
+      // 只對含關鍵字的影片開字幕（標題還沒載入時繼續等）
+      const info = getWatchInfo();
+      if (!info || !info.matched) return;
+
+      const player = document.querySelector('#movie_player');
+      if (!player || typeof player.getOption !== 'function') return;
+
+      try {
+        if (typeof player.loadModule === 'function') player.loadModule('captions');
+
+        // 關鍵：預設的 tracklist 不含自動產生字幕，必須加上 includeAsr
+        const tracks = player.getOption('captions', 'tracklist', { includeAsr: true }) || [];
+        if (!tracks.length) return; // 字幕資料還沒載入（可能在播廣告），下次再試
+
+        clearInterval(timer);
+        log('字幕軌：', tracks.map((t) => [t.languageCode, t.kind || '', t.displayName || t.languageName || ''].join('/')));
+
+        const track = pickCaptionTrack(tracks);
+        if (!track) {
+          log('沒有英文字幕，也沒有自動產生字幕，略過');
+          return;
+        }
+        log('選用：', track.languageCode, track.kind || '(人工)');
+
+        const trySet = (obj) => {
+          try {
+            player.setOption('captions', 'track', obj);
+          } catch (e) {
+            log('setOption 失敗：', e);
+          }
+        };
+        const minimal = { languageCode: track.languageCode, kind: track.kind };
+
+        // 依序嘗試，每一步之後檢查字幕按鈕是否已亮起
+        const steps = [
+          () => trySet(track),                       // 1. 直接套用清單中的字幕軌
+          () => trySet(minimal),                     // 2. 改用簡化格式
+          () => {                                    // 3. 點字幕按鈕後再套用一次
+            const btn = document.querySelector('.ytp-subtitles-button');
+            if (btn && !captionsOn()) btn.click();
+            setTimeout(() => trySet(track), 500);
+          },
+        ];
+
+        let i = 0;
+        const next = () => {
+          if (i > 0 && captionsOn()) {
+            log('字幕已開啟（嘗試到第 ' + i + ' 步）');
+            return;
+          }
+          if (i >= steps.length) {
+            log('字幕仍未開啟');
+            return;
+          }
+          steps[i++]();
+          setTimeout(next, 1200);
+        };
+        next();
+      } catch (e) {
+        log('錯誤：', e);
+      }
+    }, 500);
+  };
+
   // --- 還原：只有帶 autoresume=1 的首頁才會觸發 ---
   if (location.pathname === '/' && params.get('autoresume') === '1') {
     // 設定今天的自動暫停時間（bat 以 &shut=12:20 傳入）
@@ -112,12 +235,12 @@
   if (shutNote) {
     sessionStorage.removeItem('ytShutNote');
     window.addEventListener('load', () => {
-      const el = showToast(shutNote + ' 將自動暫停影片、關閉 Chrome 並關機', 70);
+      const el = showToast(shutNote + ' 將暫停含關鍵字的影片、關閉 Chrome 並關機', 70);
       setTimeout(() => el.remove(), 8000);
     });
   }
 
-  // --- 跳轉後嘗試自動播放，並在開始播放後處理全螢幕 ---
+  // --- 跳轉後嘗試自動播放，並在開始播放後處理全螢幕與字幕 ---
   if (sessionStorage.getItem('ytResumeJump')) {
     let tries = 0;
     const timer = setInterval(() => {
@@ -128,6 +251,7 @@
         sessionStorage.removeItem('ytResumeJump');
         clearInterval(timer);
         autoFullscreen();
+        enableCaptions();
       };
 
       if (v && !v.paused) {
@@ -139,7 +263,7 @@
     }, 500);
   }
 
-  // --- 到時間自動暫停 ---
+  // --- 到時間自動暫停（只暫停含關鍵字的影片）---
   let pausedFor = null; // 每個分頁只在同一次設定下暫停一次
 
   const pauseTick = () => {
@@ -164,11 +288,13 @@
 
     const id = arm.day + ' ' + arm.time;
     if (pausedFor === id) return;
-    pausedFor = id;
 
-    document.querySelectorAll('video').forEach((v) => {
-      if (!v.paused) v.pause();
-    });
+    // 不是含關鍵字的影片就不動；標題未載入時下一秒再試
+    const info = getWatchInfo();
+    if (!info || !info.matched) return;
+
+    pausedFor = id;
+    if (!info.video.paused) info.video.pause();
   };
 
   // --- 分頁標題標示 ---
@@ -180,36 +306,19 @@
   };
 
   // --- 記錄 ---
-  const hasKeyword = (title) => {
-    const s = title.toLowerCase();
-    return KEYWORDS.some((k) => s.includes(k.toLowerCase()));
-  };
-
   let lastSave = 0;
 
   // 回傳 true 代表「這個分頁目前屬於記錄中」
   const tick = () => {
-    if (location.pathname !== '/watch') return false;
-
-    const id = new URLSearchParams(location.search).get('v');
-    const video = document.querySelector('video');
-    if (!id || !video || video.ended) return false;
+    const info = getWatchInfo();
+    if (!info || !info.matched || info.video.ended) return false;
 
     // 背景分頁且已暫停的不記錄，避免多分頁互相覆蓋
-    if (video.paused && document.hidden) return false;
-
-    // 確認頁面內容已切換到這支影片（避免 SPA 切換時標題還是舊的）
-    const flexy = document.querySelector('ytd-watch-flexy');
-    if (flexy && flexy.getAttribute('video-id') !== id) return false;
-
-    const h1 = document.querySelector('ytd-watch-metadata h1');
-    const title =
-      (h1 && h1.textContent.trim()) || document.title.replace(MARK, '');
-    if (!title || !hasKeyword(title)) return false;
+    if (info.video.paused && document.hidden) return false;
 
     const now = Date.now();
     if (now - lastSave >= SAVE_INTERVAL_MS) {
-      GM_setValue(STORE_KEY, { id, t: video.currentTime, ts: now });
+      GM_setValue(STORE_KEY, { id: info.id, t: info.video.currentTime, ts: now });
       lastSave = now;
     }
     return true;
