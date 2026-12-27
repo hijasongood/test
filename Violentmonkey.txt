@@ -26,7 +26,7 @@
   const PAUSE_WINDOW_MS = 60000;  // 超過設定時間多久之後就放棄暫停（避免之後誤觸發）
   const STORE_KEY = 'ytResumeLast';
   const ARM_KEY = 'ytPauseArm';
-  const DEBUG = true;             // 在 F12 主控台輸出字幕除錯訊息，確認正常後可改成 false
+  const DEBUG = false;             // 在 F12 主控台輸出字幕除錯訊息，確認正常後可改成 false
   // ==================
 
   const params = new URLSearchParams(location.search);
