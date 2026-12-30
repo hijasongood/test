@@ -14,7 +14,7 @@ public class Win32 {
 $processName = "InstaShare 2"
 $textToType  = "L7274061C"
 
-Start-Process "C:\Users\User\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\BenQ\InstaShare 2\InstaShare 2.lnk"
+# Start-Process "C:\Users\User\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\BenQ\InstaShare 2\InstaShare 2.lnk"
 Start-Sleep -Milliseconds 15000
 
 # 1. 尋找目標程式與主視窗
