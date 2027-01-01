@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 關鍵字影片續播
 // @namespace    local.yt.resume
-// @version      1.4
+// @version      1.5
 // @description  只記錄標題含關鍵字的影片；以 ?autoresume=1 開啟時跳回上次位置並開啟字幕；指定時間自動暫停含關鍵字的影片
 // @match        https://www.youtube.com/*
 // @grant        GM_getValue
@@ -22,15 +22,26 @@
   const AUTO_FULLSCREEN = true;   // 續播後是否嘗試全螢幕
   const CLICK_FALLBACK = false;   // 使用 bat 的 SendKeys 全螢幕方案時請保持 false
   const AUTO_CAPTIONS = true;     // 續播時是否自動開啟字幕
-  const CAPTION_MAX_TRIES = 120;  // 找字幕軌的最大嘗試次數（每次 0.5 秒，共 60 秒，涵蓋片頭廣告）
-  const PAUSE_WINDOW_MS = 60000;  // 超過設定時間多久之後就放棄暫停（避免之後誤觸發）
+  const CAPTION_MAX_TRIES = 120;  // 找字幕軌的最大嘗試次數（每次 0.5 秒，共 60 秒）
+  const PAUSE_WINDOW_MS = 60000;  // 超過設定時間多久之後就放棄暫停
+  const PAUSE_RETRY_MS = 10000;   // 到時間後這段期間內，影片若又開始播放會再暫停
+  const DEBUG = false;             // 在 F12 主控台輸出除錯訊息（[YT續播]），確認正常後可改成 false
   const STORE_KEY = 'ytResumeLast';
   const ARM_KEY = 'ytPauseArm';
-  const DEBUG = false;             // 在 F12 主控台輸出字幕除錯訊息，確認正常後可改成 false
   // ==================
 
   const params = new URLSearchParams(location.search);
   const todayStr = () => new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD（本地日期）
+
+  const log = (...a) => {
+    if (DEBUG) console.log('[YT續播]', ...a);
+  };
+  let lastLogKey = '';
+  const logOnce = (key, ...a) => {
+    if (key === lastLogKey) return;
+    lastLogKey = key;
+    log(...a);
+  };
 
   const hasKeyword = (title) => {
     const s = title.toLowerCase();
@@ -68,10 +79,27 @@
     return el;
   };
 
-  // --- 選單：取消今天的自動暫停（取消關機後可用）---
+  // --- 自動暫停的設定（時間格式 HH:MM 或 HH:MM:SS）---
+  const TIME_RE = /^\d{1,2}:\d{2}(:\d{2})?$/;
+  const armPause = (time) => {
+    if (!time || !TIME_RE.test(time)) return false;
+    GM_setValue(ARM_KEY, { day: todayStr(), time });
+    log('已設定自動暫停時間：', time);
+    return true;
+  };
+
+  // --- 選單 ---
   GM_registerMenuCommand('取消今天的自動暫停', () => {
     GM_setValue(ARM_KEY, null);
     const el = showToast('已取消自動暫停');
+    setTimeout(() => el.remove(), 3000);
+  });
+
+  GM_registerMenuCommand('測試：10 秒後自動暫停', () => {
+    const d = new Date(Date.now() + 10000);
+    const p = (n) => String(n).padStart(2, '0');
+    armPause(p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()));
+    const el = showToast('將在 10 秒後暫停（僅含關鍵字的影片）');
     setTimeout(() => el.remove(), 3000);
   });
 
@@ -114,11 +142,7 @@
     }, 800);
   };
 
-  // --- 字幕：英文人工 > 英文自動產生 > 其他語言自動產生 ---
-  const log = (...a) => {
-    if (DEBUG) console.log('[YT續播]', ...a);
-  };
-
+  // --- 字幕：英文自動產生 > 英文人工 > 其他語言自動產生 ---
   const isAsr = (t) => t.kind === 'asr' || String(t.vss_id || '').startsWith('a.');
   const isEn = (t) => String(t.languageCode || '').toLowerCase().startsWith('en');
 
@@ -156,7 +180,7 @@
       try {
         if (typeof player.loadModule === 'function') player.loadModule('captions');
 
-        // 關鍵：預設的 tracklist 不含自動產生字幕，必須加上 includeAsr
+        // 預設的 tracklist 不含自動產生字幕，必須加上 includeAsr
         const tracks = player.getOption('captions', 'tracklist', { includeAsr: true }) || [];
         if (!tracks.length) return; // 字幕資料還沒載入（可能在播廣告），下次再試
 
@@ -212,28 +236,27 @@
 
   // --- 還原：只有帶 autoresume=1 的首頁才會觸發 ---
   if (location.pathname === '/' && params.get('autoresume') === '1') {
-    // 設定今天的自動暫停時間（bat 以 &shut=12:20 傳入）
-    const shut = params.get('shut');
-    if (shut && /^\d{1,2}:\d{2}$/.test(shut)) {
-      GM_setValue(ARM_KEY, { day: todayStr(), time: shut });
-    }
+    const shut = params.get('shut'); // bat 以 &shut=12:20 傳入
+    if (shut) armPause(shut);
 
     const last = GM_getValue(STORE_KEY, null);
     if (last && last.id) {
       const t = Math.max(0, Math.floor(last.t) - REWIND_SEC);
       sessionStorage.setItem('ytResumeJump', '1');
       if (shut) sessionStorage.setItem('ytShutNote', shut);
-      location.replace(
-        'https://www.youtube.com/watch?v=' + encodeURIComponent(last.id) + '&t=' + t + 's'
-      );
+      const url =
+        'https://www.youtube.com/watch?v=' + encodeURIComponent(last.id) + '&t=' + t + 's';
+      // 稍微延後跳轉，讓剛寫入的設定有時間存檔
+      setTimeout(() => location.replace(url), 400);
     }
     return;
   }
 
-  // --- 顯示排程提示 ---
+  // --- 跳轉後：顯示排程提示，並在穩定的頁面再寫一次設定 ---
   const shutNote = sessionStorage.getItem('ytShutNote');
   if (shutNote) {
     sessionStorage.removeItem('ytShutNote');
+    armPause(shutNote);
     window.addEventListener('load', () => {
       const el = showToast(shutNote + ' 將暫停含關鍵字的影片、關閉 Chrome 並關機', 70);
       setTimeout(() => el.remove(), 8000);
@@ -264,7 +287,15 @@
   }
 
   // --- 到時間自動暫停（只暫停含關鍵字的影片）---
-  let pausedFor = null; // 每個分頁只在同一次設定下暫停一次
+  let pausedFor = null; // 這個分頁已處理過的設定
+
+  const pausePlayer = (video) => {
+    try {
+      const p = document.querySelector('#movie_player');
+      if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
+    } catch (e) {}
+    if (!video.paused) video.pause();
+  };
 
   const pauseTick = () => {
     const arm = GM_getValue(ARM_KEY, null);
@@ -275,26 +306,37 @@
       return;
     }
 
-    const [h, m] = arm.time.split(':').map(Number);
+    const [h, m, s] = arm.time.split(':').map(Number);
     const target = new Date();
-    target.setHours(h, m, 0, 0);
+    target.setHours(h, m, s || 0, 0);
     const diff = Date.now() - target.getTime();
 
-    if (diff < 0) return;                       // 還沒到時間
-    if (diff > PAUSE_WINDOW_MS) {               // 錯過太久，放棄
+    if (diff < 0) return; // 還沒到時間
+    if (diff > PAUSE_WINDOW_MS) {
+      log('已超過暫停時間窗口，放棄');
       GM_setValue(ARM_KEY, null);
       return;
     }
 
     const id = arm.day + ' ' + arm.time;
-    if (pausedFor === id) return;
+    if (pausedFor === id && diff > PAUSE_RETRY_MS) return;
 
     // 不是含關鍵字的影片就不動；標題未載入時下一秒再試
     const info = getWatchInfo();
-    if (!info || !info.matched) return;
+    if (!info) {
+      logOnce('skip-nowatch', '到達暫停時間，但此分頁不是觀看頁或尚未載入');
+      return;
+    }
+    if (!info.matched) {
+      logOnce('skip-nomatch', '到達暫停時間，但標題不含關鍵字，不暫停：', info.title);
+      return;
+    }
 
+    if (!info.video.paused) {
+      pausePlayer(info.video);
+      log('已暫停：', info.title);
+    }
     pausedFor = id;
-    if (!info.video.paused) info.video.pause();
   };
 
   // --- 分頁標題標示 ---
@@ -327,7 +369,9 @@
   setInterval(() => {
     try {
       pauseTick();
-    } catch (e) {}
+    } catch (e) {
+      log('pauseTick 錯誤：', e);
+    }
 
     let recording = false;
     try {
